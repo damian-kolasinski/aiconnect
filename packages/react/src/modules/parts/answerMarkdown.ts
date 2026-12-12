@@ -25,7 +25,7 @@ export type AnswerBlock =
   | { kind: 'paragraph'; runs: InlineRun[] }
   | { kind: 'heading'; runs: InlineRun[] }
   // A list's direction is that of the text above it, or of its own first letter (listDirection).
-  | { kind: 'list'; ordered: boolean; start?: number; items: InlineRun[][]; dir?: 'rtl' | 'ltr' }
+  | ListBlock
   | { kind: 'code'; language: string; text: string }
   | { kind: 'rule' }
   // The direction is that of the first letter of the table or the quotation, where it has one.
@@ -35,6 +35,16 @@ export type AnswerBlock =
     dir?: 'rtl' | 'ltr';
   }
   | { kind: 'quote'; blocks: AnswerBlock[]; dir?: 'rtl' | 'ltr' };
+
+interface ListBlock {
+  kind: 'list';
+  ordered: boolean;
+  start?: number;
+  items: InlineRun[][];
+  // The blocks under the last item. The next sibling starts a new block so the reader can cache this one.
+  children?: AnswerBlock[];
+  dir?: 'rtl' | 'ltr';
+}
 
 // A list item's marker and the spaces after it, whose width is the column the item's words start at.
 const BULLET = /^(\s*[-*•]\s+)(.*)$/;
@@ -60,6 +70,8 @@ const QUOTE = /^ {0,3}>/;
 const TABLE_ROW = /^ {0,3}\|/;
 const QUOTE_MARK = /^ {0,3}> ?/;
 const QUOTE_DEPTH = 4;
+// Keep deeper items at the last level so the link check and renderer have bounded recursion.
+const LIST_DEPTH = 8;
 
 // A heading's words without their closing run of `#` after a space, as in CommonMark: `## Shipping ##` reads
 // `Shipping`, while `### C# tips` and `## Issue #42` keep theirs. The run is read back from the end of the line,
@@ -103,35 +115,66 @@ function listItem(line: string): ListItemLine | null {
     : null;
 }
 
-// Adds a list item to the list above it when that list has the same kind, else starts a list. A numbered
-// list keeps the number of its first item, so the steps a code block splits go on counting. A list that has no
-// direction yet takes that of the first item with a letter.
-function addListItem(blocks: AnswerBlock[], item: ListItemLine): void {
-  const runs = inlineRuns(item.text);
-  const last = blocks.at(-1);
-  if (last?.kind === 'list' && last.ordered === item.ordered) {
-    last.items.push(runs);
-    const dir = last.dir ?? firstStrongDirection(runsText(runs));
-    if (dir) {
-      last.dir = dir;
-    }
-    return;
+// A line belongs under the deepest item whose words it reaches. A marker further left closes the
+// inner lists, so the next outer item goes on counting where its list left off.
+function closeListsPastIndent({ lists }: LinesState, line: string): ListBlock | undefined {
+  const indent = columnsOf(INDENT.exec(line)?.[0] ?? '');
+  while (lists.length && lists.at(-1)!.column > indent) {
+    lists.pop();
   }
-  const start = item.ordered ? { start: item.number } : {};
-  const dir = listDirection(blocks, runs);
-  blocks.push({ kind: 'list', ordered: item.ordered, ...start, items: [runs], ...(dir ? { dir } : {}) });
+  return lists.at(-1)?.list;
 }
 
-// Whether `line` belongs to the last item of the list above it, as CommonMark reads it: a line right under the
-// item, or one after a blank line indented to the column of the item's words, as a model writes a step's
-// explanation under the step. Under `1. ` that takes three spaces, so a line of two after a blank line ends the list.
-function joinsItem({ blocks, afterBlank, itemColumn }: LinesState, line: string): boolean {
-  return blocks.at(-1)?.kind === 'list' && (!afterBlank || columnsOf(INDENT.exec(line)?.[0] ?? '') >= itemColumn);
+// Adds a list item to the list at its level when that list has the same kind, else starts a list. A numbered
+// list keeps the number of its first item, so the steps a code block splits go on counting. A list that has no
+// direction yet takes that of the first item with a letter.
+function addListItem(state: LinesState, line: string, item: ListItemLine): void {
+  if (state.lists.length === LIST_DEPTH) {
+    state.lists.pop();
+  }
+  const parent = closeListsPastIndent(state, line);
+  const blocks = parent ? (parent.children ??= []) : state.blocks;
+  const runs = inlineRuns(item.text);
+  const last = blocks.at(-1);
+  let list = last?.kind === 'list' && last.ordered === item.ordered ? last : undefined;
+  if (!list || list.children) {
+    const number = list ? (list.start ?? 1) + list.items.length : item.number;
+    const start = item.ordered ? { start: number } : {};
+    const context = list ?? parent;
+    const dir = context ? context.dir : listDirection(blocks, runs);
+    list = { kind: 'list', ordered: item.ordered, ...start, items: [], ...(dir ? { dir } : {}) };
+    blocks.push(list);
+  }
+  list.items.push(runs);
+  state.lists.push({ list, column: item.column });
+  // The first letter of an outer list may appear in a sublist.
+  const dir = !list.dir && firstStrongDirection(runsText(runs));
+  if (dir) {
+    for (const open of state.lists) {
+      open.list.dir ??= dir;
+    }
+  }
+}
+
+// A line right under an item continues it. After a blank line it must reach the item's words, and
+// a line back at the outer item's column goes after its sublist.
+function continueItem(state: LinesState, line: string): boolean {
+  const list = state.afterBlank ? closeListsPastIndent(state, line) : state.lists.at(-1)?.list;
+  if (!list) {
+    return false;
+  }
+  const runs = inlineRuns(line.trim());
+  if (list.children) {
+    list.children.push({ kind: 'paragraph', runs });
+  } else {
+    list.items.at(-1)!.push({ kind: 'text', text: '\n' }, ...runs);
+  }
+  return true;
 }
 
 // Adds a line to the blocks read so far: an underline turns the paragraph right above it into a heading,
 // a list item joins the list above it, a heading and a divider stand alone, a line that belongs to the list item
-// above it joins that item on a line of its own (joinsItem), and other lines join the paragraph above them until a
+// above it joins that item on a line of its own (continueItem), and other lines join the paragraph above them until a
 // blank line ends it.
 function addLine(state: LinesState, line: string): void {
   const { blocks, afterBlank } = state;
@@ -147,8 +190,7 @@ function addLine(state: LinesState, line: string): void {
   }
   const item = listItem(line);
   if (item) {
-    addListItem(blocks, item);
-    state.itemColumn = item.column;
+    addListItem(state, line, item);
     return;
   }
   const heading = HEADING.exec(line);
@@ -156,8 +198,7 @@ function addLine(state: LinesState, line: string): void {
     blocks.push({ kind: 'heading', runs: inlineRuns(withoutClosingHashes(heading[1])) });
     return;
   }
-  if (last?.kind === 'list' && joinsItem(state, line)) {
-    last.items.at(-1)?.push({ kind: 'text', text: '\n' }, ...inlineRuns(line.trim()));
+  if (last?.kind === 'list' && continueItem(state, line)) {
     return;
   }
   if (inParagraph) {
@@ -184,8 +225,10 @@ export function keepAllowedLinks(blocks: AnswerBlock[], allowed: (href: string) 
       case 'code':
       case 'rule':
         return block;
-      case 'list':
-        return { ...block, items: block.items.map(runs) };
+      case 'list': {
+        const children = block.children && keepAllowedLinks(block.children, allowed);
+        return { ...block, items: block.items.map(runs), ...(children ? { children } : {}) };
+      }
       case 'table':
         return { ...block, header: row(block.header), rows: block.rows.map(row) };
       case 'quote':
@@ -206,7 +249,7 @@ interface OpenCode {
 }
 
 // Opens a code block on a fence line, after the blocks read so far.
-function openCode(line: string, blocks: AnswerBlock[]): OpenCode | null {
+function openCode(line: string, state: LinesState): OpenCode | null {
   const fence = FENCE.exec(line);
   if (!fence) {
     return null;
@@ -216,6 +259,10 @@ function openCode(line: string, blocks: AnswerBlock[]): OpenCode | null {
     return null;
   }
   const block: CodeBlock = { kind: 'code', language: info.trim().split(/\s+/)[0], text: '' };
+  // A fence splits a flat list into separate blocks. Inside a sublist, keep the outer items open
+  // so the steps after the fence still belong to the right list.
+  const parent = state.lists.length > 1 ? closeListsPastIndent(state, line) : undefined;
+  const blocks = parent ? (parent.children ??= []) : state.blocks;
   blocks.push(block);
   return { block, marks, indent: indent.length, lines: [] };
 }
@@ -306,9 +353,8 @@ interface LinesState {
   blocks: AnswerBlock[];
   afterBlank: boolean;
   code: OpenCode | null;
-  // The column of the words of the last list item read (joinsItem). A reading that resumes rereads the list from
-  // its first item, so the column is never carried from a reading before.
-  itemColumn: number;
+  // The open items from the outermost list inwards. A reading resumes from the start of the outer list.
+  lists: { list: ListBlock; column: number }[];
 }
 
 // Reads the line at `at` into the blocks and returns how many lines it took. A table or a quotation takes the
@@ -320,7 +366,7 @@ function readLine(state: LinesState, at: number): number {
     state.code = addCodeLine(state.code, line);
     return 1;
   }
-  state.code = openCode(line, state.blocks);
+  state.code = openCode(line, state);
   if (state.code) {
     return 1;
   }
@@ -354,7 +400,7 @@ export function readLines(reading: Reading, above: AnswerBlock[] = [], afterBlan
   const { streaming } = reading;
   const lines = streaming && endsInPartialMark(reading.lines) ? reading.lines.slice(0, -1) : reading.lines;
   const state: LinesState = { reading: { ...reading, lines }, blocks: [...above], afterBlank, code: null,
-    itemColumn: Number.POSITIVE_INFINITY,
+    lists: [],
   };
   const starts: BlockStart[] = [];
   for (let at = 0; at < lines.length;) {
@@ -363,6 +409,9 @@ export function readLines(reading: Reading, above: AnswerBlock[] = [], afterBlan
     at += readLine(state, at);
     if (state.blocks.length > count) {
       starts.push(start);
+      if (state.blocks.at(-1)?.kind !== 'list') {
+        state.lists.length = 0;
+      }
     }
   }
   if (state.code) {

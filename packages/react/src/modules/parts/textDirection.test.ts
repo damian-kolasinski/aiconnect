@@ -36,6 +36,12 @@ test('a list with no text above takes its first letter, and keeps it as the next
   assert.deepEqual(new Set(directions.slice(first)), new Set(['ltr']));
 });
 
+test('a list and its quotation can take their first letter from a sublist', () => {
+  const [quote] = answerBlocks('> - 2025\n>   - שלום\n> - Next');
+  assert.ok(quote.kind === 'quote' && quote.dir === 'rtl');
+  assert.ok(quote.blocks[0].kind === 'list' && quote.blocks[0].dir === 'rtl');
+});
+
 test('a list takes the direction of the list above it, and a quotation reads its own lines', () => {
   const [, second] = answerBlocks('ספרים:\n1. Piranesi\n- Gilead').filter((block) => block.kind === 'list');
   assert.equal(second.kind === 'list' && second.dir, 'rtl');

@@ -33,7 +33,7 @@ function blockText(block: AnswerBlock): string {
     case 'heading':
       return runsText(block.runs);
     case 'list':
-      return block.items.map(runsText).join(' ');
+      return block.items.map(runsText).concat(block.children?.map(blockText) ?? []).join(' ');
     case 'table':
       return [block.header, ...block.rows].flat().map(runsText).join(' ');
     case 'quote':

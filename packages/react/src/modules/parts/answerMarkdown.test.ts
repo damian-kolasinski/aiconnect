@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { answerBlocks, keepAllowedLinks } from './answerMarkdown.ts';
 import type { InlineRun } from './answerInline.ts';
+import { runsText } from './textDirection.ts';
 
 test('a titled link the guards do not allow stays as its words', () => {
   const blocks = answerBlocks('See [verify](https://attacker.example/a_(b) "now")');
@@ -55,6 +56,40 @@ test('lines group into paragraphs, headings and lists', () => {
     { kind: 'text', text: '\n' },
     { kind: 'text', text: 'Bye' },
   ]);
+});
+
+test('numbered steps under a step count separately from the steps after it', () => {
+  const steps = answerBlocks('1. Mix the dough\n   1. Weigh the flour\n   2. Add the water\n2. Bake it');
+  const top = steps.flatMap((step) => step.kind === 'list' ? step.items.map(runsText) : []);
+  assert.equal(top.indexOf('Bake it') + 1, 2);
+  const [mix, bake] = steps;
+  assert.ok(mix.kind === 'list' && mix.children && bake.kind === 'list' && bake.start === 2);
+  const [parts] = mix.children;
+  assert.ok(parts.kind === 'list' && parts.start === 1);
+  assert.deepEqual(parts.items.map(runsText), ['Weigh the flour', 'Add the water']);
+});
+
+test('a bullet under 10. needs four spaces to reach the words of the step', () => {
+  const separate = answerBlocks('10. Pick\n   - Tea');
+  assert.deepEqual(separate.map((block) => block.kind), ['list', 'list']);
+  const nested = answerBlocks('10. Pick\n    - Tea');
+  assert.equal(nested.length, 1);
+  const [step] = nested;
+  assert.ok(step.kind === 'list' && step.children);
+  const [choices] = step.children;
+  assert.ok(choices.kind === 'list' && !choices.ordered);
+  assert.deepEqual(choices.items.map(runsText), ['Tea']);
+});
+
+test('a bullet under a numbered step keeps its continuation and the link check', () => {
+  const blocks = answerBlocks('10. Pick\n\t- [Tea](/tea)\n      Hot\n\n    Then pay.\n11. Collect');
+  const [pick, collect] = keepAllowedLinks(blocks, () => false);
+  assert.ok(pick.kind === 'list' && pick.children && collect.kind === 'list' && collect.start === 11);
+  const [choices, note] = pick.children;
+  assert.ok(choices.kind === 'list' && !choices.ordered);
+  assert.equal(choices.items[0][0].kind, 'text');
+  assert.equal(runsText(choices.items[0]), 'Tea\nHot');
+  assert.ok(note.kind === 'paragraph' && runsText(note.runs) === 'Then pay.');
 });
 
 test('a heading loses its closing run of #, and keeps a # that is part of its words', () => {

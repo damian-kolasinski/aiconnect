@@ -29,6 +29,8 @@ const ANSWERS = [
   // Headings whose closing run of hashes arrives piece by piece.
   '## Shipping ##\n# Returns #####  \n### C# tips ###\n## ##\nText\n## Issue #42\n### Rule \\###',
   // Lines under list items, right under them or after a blank line, indented to the item's words or not.
+  '1. Mix\n   1. Weigh\n   2. Add\n2. Bake\n   - Cool\n     - Serve\n\nDone.',
+  '1. Prepare\n   1. Install\n      ~~~js\n      run()\n      ~~~\n   2. Verify\n2. Finish',
   '1. **Preheat**\n   Set the oven to 200°C.\n\n2. **Bake**\nBake for 20 minutes.\n\n   Then rest.\n\n  Not in it\n'
     + '- a\n\n  b\n\n\n  c\n10. d\n\n    e\n\n   f\n- g\n\th\nEnd',
   // Autolinks whose closing bracket arrives last, next to marks, in a link's words and in a table.
@@ -89,6 +91,12 @@ test('a long answer is read again only from its last blocks', () => {
     longest = Math.max(longest, end - reading.offset);
   }
   assert.ok(longest < 200, `read again ${longest} characters at most`);
+});
+
+test('a stream resumes after the steps whose sublists are complete', () => {
+  const steps = '1. Prepare\n   - Weigh\n   - Mix\n'.repeat(100);
+  const reading = readAnswer(steps, true);
+  assert.ok(steps.length - reading.offset < 100);
 });
 
 test('a text that does not continue the one read before is read whole, as a new answer', () => {

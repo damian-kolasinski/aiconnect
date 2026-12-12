@@ -12,6 +12,36 @@ import { AnswerCode } from './AnswerCode.tsx';
 import { Runs } from './AnswerRuns.tsx';
 import { AnswerTable } from './AnswerTable.tsx';
 
+// The reader can settle each step with a sublist separately. Wrap consecutive steps of the same
+// kind in one list so the browser counts them together and announces one list to a screen reader.
+function renderBlocks(blocks: AnswerBlock[], caret: ReactNode): ReactNode[] {
+  const render = (index: number) => (
+    <Block key={index} block={blocks[index]} caret={index === blocks.length - 1 ? caret : null} />
+  );
+  const result: ReactNode[] = [];
+  for (let at = 0; at < blocks.length; at += 1) {
+    const block = blocks[at];
+    if (block.kind !== 'list') {
+      result.push(render(at));
+      continue;
+    }
+    const start = at;
+    const items = [render(at)];
+    let dir = block.dir;
+    let next = blocks[at + 1];
+    while (next?.kind === 'list' && next.ordered === block.ordered) {
+      dir ??= next.dir;
+      at += 1;
+      items.push(render(at));
+      next = blocks[at + 1];
+    }
+    result.push(block.ordered
+      ? <ol key={start} dir={dir} start={block.start}>{items}</ol>
+      : <ul key={start} dir={dir}>{items}</ul>);
+  }
+  return result;
+}
+
 // A block keeps its object while it does not change and has no caret, so memo skips it.
 const Block = memo(function Block({ block, caret }: { block: AnswerBlock; caret: ReactNode }) {
   if (block.kind === 'code') {
@@ -27,27 +57,21 @@ const Block = memo(function Block({ block, caret }: { block: AnswerBlock; caret:
     );
   }
   if (block.kind === 'quote') {
-    // The caret follows the last block of the quotation, where the answer is still being written.
-    return (
-      <blockquote dir={block.dir}>
-        {block.blocks.map((inner, index) => (
-          <Block key={index} block={inner} caret={index === block.blocks.length - 1 ? caret : null} />
-        ))}
-      </blockquote>
-    );
+    return <blockquote dir={block.dir}>{renderBlocks(block.blocks, caret)}</blockquote>;
   }
   if (block.kind === 'list') {
     // The list names one direction (listDirection in textDirection.ts), so its numbers or bullets stay in one
     // column. An item's words sit in a bdi, which reads their own direction, so a Latin name in a Hebrew list
     // keeps its punctuation at its end without moving that column.
-    const items = block.items.map((runs, index) => (
-      <li key={index}>
-        <bdi><Runs runs={runs} caret={index === block.items.length - 1 ? caret : null} /></bdi>
-      </li>
-    ));
-    return block.ordered
-      ? <ol dir={block.dir} start={block.start}>{items}</ol>
-      : <ul dir={block.dir}>{items}</ul>;
+    return block.items.map((runs, index) => {
+      const last = index === block.items.length - 1;
+      return (
+        <li key={index}>
+          <bdi><Runs runs={runs} caret={last && !block.children ? caret : null} /></bdi>
+          {last && block.children && renderBlocks(block.children, caret)}
+        </li>
+      );
+    });
   }
   const className = block.kind === 'heading' ? 'aic-answer-heading' : undefined;
   return <p className={className}><Runs runs={block.runs} caret={caret} /></p>;
@@ -71,9 +95,7 @@ export function AnswerText({ text, streaming, linkAllowed, blocked }: AnswerText
   const caret = streaming ? <span className="aic-caret" aria-hidden="true" /> : null;
   return (
     <div className="aic-answer" data-blocked={blocked || undefined}>
-      {blocks.map((block, index) => (
-        <Block key={index} block={block} caret={index === blocks.length - 1 ? caret : null} />
-      ))}
+      {renderBlocks(blocks, caret)}
     </div>
   );
 }

@@ -47,6 +47,7 @@
 /* The indent for the numbers and bullets is the item's margin, on the start side of the list. */
 .aic-answer :is(ul, ol) {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 5px;
   margin: 0;
   padding: 0;

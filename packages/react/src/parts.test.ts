@@ -162,6 +162,40 @@ function drawAnswer(text: string, streaming: boolean, linkAllowed: (href: string
   }));
 }
 
+test('substeps and books stay inside their parent items, with one list around the siblings', () => {
+  const steps = drawAnswer('1. Mix\n   1. Weigh\n   2. Add\n2. Bake', false);
+  assert.ok(steps.includes('<ol dir="ltr" start="1"><li><bdi>Mix</bdi><ol dir="ltr" start="1">'
+    + '<li><bdi>Weigh</bdi></li><li><bdi>Add</bdi></li></ol></li><li><bdi>Bake</bdi></li></ol>'), steps);
+  const books = drawAnswer('- Fiction\n  - Piranesi\n  - Dune\n- Poetry\n  - Ariel', true);
+  assert.ok(books.includes('<ul dir="ltr"><li><bdi>Fiction</bdi><ul dir="ltr"><li><bdi>Piranesi</bdi></li>'
+    + '<li><bdi>Dune</bdi></li></ul></li><li><bdi>Poetry</bdi><ul dir="ltr"><li><bdi>Ariel'
+    + '<span class="aic-caret" aria-hidden="true"></span></bdi></li></ul></li></ul>'), books);
+});
+
+test('steps all written as 1. share one counter across their sublists', () => {
+  const page = drawAnswer('1. Mix\n   - Flour\n1. Bake\n   - Oven\n1. Serve', false);
+  assert.ok(page.includes('<ol dir="ltr" start="1">'
+    + '<li><bdi>Mix</bdi><ul dir="ltr"><li><bdi>Flour</bdi></li></ul></li>'
+    + '<li><bdi>Bake</bdi><ul dir="ltr"><li><bdi>Oven</bdi></li></ul></li>'
+    + '<li><bdi>Serve</bdi></li></ol>'), page);
+});
+
+test('a fence under a substep leaves both the next substep and the next step in their lists', () => {
+  const page = drawAnswer('1. Prepare\n   1. Install\n      ~~~js\n      run()\n      ~~~\n'
+    + '   2. Verify\n2. Finish', false);
+  assert.ok(page.includes('<li><bdi>Install</bdi><div class="aic-code">'), page);
+  assert.ok(page.includes('<code>run()</code>'), page);
+  assert.ok(page.includes('</li><li><bdi>Verify</bdi></li></ol></li><li><bdi>Finish</bdi></li></ol>'), page);
+});
+
+test('very deep lists keep their text and link checks at the last supported level', () => {
+  const text = Array.from({ length: 32 }, (_, at) => '  '.repeat(at) + '- [item](/refused)').join('\n');
+  const page = drawAnswer(text, false);
+  assert.equal(page.match(/<ul /g)?.length, 8);
+  assert.equal(page.match(/<li><bdi>item<\/bdi>/g)?.length, 32);
+  assert.doesNotMatch(page, /href=/);
+});
+
 test('a pipe table in the answer is drawn as a table in a frame that scrolls, with no marks left', () => {
   const page = drawAnswer('| Plan | Price |\n| :--- | ---: |\n| Free | **0** |\n| Team | 12 |', false);
   assert.match(page, /<div class="aic-table" tabindex="0"><table dir="ltr">/);

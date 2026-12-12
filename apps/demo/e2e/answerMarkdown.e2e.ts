@@ -98,6 +98,24 @@ test('headings, recipe steps, cell breaks, nested emphasis, escapes and autolink
   await expect(links.locator('a').first()).toHaveAttribute('href', 'http://localhost:4615/books/piranesi');
 });
 
+test('a long line of code under a substep scrolls inside the step on a phone', async ({ page }) => {
+  const code = 'const title = "A book with a title wider than the phone screen";';
+  await page.setViewportSize({ width: 320, height: 720 });
+  await stubWallet(page, '1. Prepare\n   1. Install\n      ~~~js\n      ' + code
+    + '\n      ~~~\n   2. Verify\n2. Finish');
+  await page.goto('/?module=inline');
+  await ask(page, 'How do I install it?');
+
+  const answer = page.locator('.aic-answer');
+  await expect(answer.locator(':scope > ol > li > bdi')).toHaveText(['Prepare', 'Finish']);
+  await expect(answer.locator('ol ol > li > bdi')).toHaveText(['Install', 'Verify']);
+  const pre = answer.locator('ol ol > li pre');
+  await expect(pre).toHaveText(code);
+  expect(await pre.evaluate((box) => box.scrollWidth > box.clientWidth)).toBe(true);
+  expect(await answer.evaluate((box) => box.scrollWidth <= box.clientWidth)).toBe(true);
+  await expect(answer.getByRole('button', { name: 'Copy code' })).toBeInViewport();
+});
+
 test('while bold words stream, an italic word shows only once its closing asterisk arrives', async ({ page }) => {
   await stubWallet(page);
   await page.goto('/?module=inline');
